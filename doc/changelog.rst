@@ -4,6 +4,10 @@ Changelog
 Version 2.12.0 (unreleased)
 ---------------------------
 
+* Detect CPU throttling: workers record the effective CPU clock
+  (``cpu_clock_mhz``) of each run, and any limit reported by the OS
+  (``cpu_limit``). Throttled runs are warned about while the benchmark runs and
+  at the end, and results are labelled ``THROTTLED``.
 * Bugfix: Remove the Linux version check, which was broken and no longer needed.
   Patch by Michael Greenberg.
 

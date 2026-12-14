@@ -3,6 +3,7 @@ import errno
 import os.path
 import sys
 
+from pyperf import _throttle
 from pyperf._formatter import (format_seconds, format_number,
                                format_datetime)
 from pyperf._metadata import format_metadata as _format_metadata
@@ -400,6 +401,10 @@ def format_histogram(benchmarks, bins=20, extend=False, lines=None,
     return lines
 
 
+def _throttle_label(bench):
+    return " (%s)" % _throttle.LABEL if _throttle.find_throttled(bench) else ""
+
+
 def format_checks(bench, lines=None, check_too_many_processes=False):
     if lines is None:
         lines = []
@@ -465,6 +470,12 @@ def format_checks(bench, lines=None, check_too_many_processes=False):
                      % os.path.basename(sys.executable))
         lines.append("Use pyperf stats, pyperf dump and pyperf hist to analyze results.")
         lines.append("Use --quiet option to hide these warnings.")
+
+    throttled = _throttle.format_warning(bench)
+    if throttled:
+        empty_line(lines)
+        lines.extend(throttled)
+        empty_line(lines)
 
     if check_too_many_processes:
         if required_nprocesses is None:
@@ -532,7 +543,7 @@ def format_result_value(bench):
     if info:
         return '<calibration: %s>' % ', '.join(info)
 
-    return _format_result_value(bench)
+    return _format_result_value(bench) + _throttle_label(bench)
 
 
 def format_result(bench):
@@ -564,9 +575,8 @@ def format_result(bench):
 
     text = _format_result_value(bench)
     if bench.get_nvalue() >= 2:
-        return 'Mean +- std dev: %s' % text
-    else:
-        return text
+        text = 'Mean +- std dev: %s' % text
+    return text + _throttle_label(bench)
 
 
 def format_benchmark(bench, checks=True, metadata=False,

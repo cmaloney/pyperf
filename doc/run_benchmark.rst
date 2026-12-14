@@ -52,6 +52,22 @@ If you get such warnings, see :ref:`How to get reproductible benchmark results
 
     Mean +- std dev: 4.34 us +- 0.31 us
 
+CPU throttling
+--------------
+
+pyperf records the effective CPU clock of each run while the benchmark is
+executing. A run is *throttled* if the OS reports that the CPU is being held
+back, or if its clock is below 85% of the fastest run of the benchmark. pyperf
+warns as soon as it sees one::
+
+    ........
+    WARNING: CPU throttling detected in run 9: clock at 1590 MHz, 55% of 2900 MHz
+
+The warning is repeated at the end and by ``pyperf check``, and the result is
+labelled ``THROTTLED``. ``pyperf compare_to`` compares both files against the
+faster clock, so a file which was slow from start to end is labelled too. A
+single file which was throttled from start to end cannot be detected.
+
 
 pyperf architecture
 ===================

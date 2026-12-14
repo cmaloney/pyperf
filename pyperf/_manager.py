@@ -4,6 +4,7 @@ import subprocess
 from pyperf._bench import _load_suite_from_pipe
 from pyperf._cli import format_run
 from pyperf._formatter import format_number
+from pyperf._throttle import find_throttled
 from pyperf._utils import MS_WINDOWS, create_environ, create_pipe, popen_killer
 
 
@@ -32,6 +33,7 @@ class Manager:
         else:
             self.python = self.args.python
         self.bench = None
+        self.warned_throttled = False
         self.need_nprocess = self.args.processes
         self.nprocess = 0
         self.next_run = 'loops'
@@ -171,6 +173,21 @@ class Manager:
             print(".", end='')
             sys.stdout.flush()
 
+    def warn_throttled(self):
+        # Warn once per benchmark, as soon as a throttled run shows up
+        if self.args.quiet or self.warned_throttled:
+            return
+        found = find_throttled(self.bench)
+        if not found:
+            return
+        self.warned_throttled = True
+        number, _, reason = found[-1]
+        if not self.args.verbose:
+            # end the line of progress dots
+            print()
+        print("WARNING: CPU throttling detected in run %s: %s" % (number, reason),
+              flush=True)
+
     def calibration_done(self):
         if self.args.verbose:
             print("Calibration: %s, %s"
@@ -242,6 +259,7 @@ class Manager:
         while self.nprocess < self.need_nprocess:
             worker_bench, run = self.create_worker_bench()
             self.display_run(worker_bench, run)
+            self.warn_throttled()
             self.handle_calibration(run)
             self.choose_next_run()
 

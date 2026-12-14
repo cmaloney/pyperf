@@ -1,4 +1,5 @@
-from pyperf._cli import display_title, format_result_value
+from pyperf import _throttle
+from pyperf._cli import display_title, _format_result_value
 from pyperf._utils import is_significant, geometric_mean
 
 
@@ -104,12 +105,24 @@ class CompareResult:
             self._compute_norm_mean()
         return self._norm_mean
 
+    def throttle_label(self, data):
+        # Both sides share one reference clock, so that a file which was
+        # throttled from start to finish is still labelled.
+        reference = max(filter(None, (_throttle.max_clock(self.ref.benchmark),
+                                      _throttle.max_clock(self.changed.benchmark))),
+                        default=None)
+        if _throttle.find_throttled(data.benchmark, reference):
+            return " (%s)" % _throttle.LABEL
+        return ""
+
     def oneliner(self, verbose=True, show_name=True, check_significant=True):
         if check_significant and not self.significant:
             return "Not significant!"
 
-        ref_text = format_result_value(self.ref.benchmark)
-        chg_text = format_result_value(self.changed.benchmark)
+        ref_text = (_format_result_value(self.ref.benchmark)
+                    + self.throttle_label(self.ref))
+        chg_text = (_format_result_value(self.changed.benchmark)
+                    + self.throttle_label(self.changed))
         if verbose:
             if show_name:
                 ref_text = "[%s] %s" % (self.ref.name, ref_text)
@@ -293,7 +306,8 @@ class CompareSuites:
 
             ref_bench = results[0].ref.benchmark
             text = ref_bench.format_value(ref_bench.mean())
-            row.append(text)
+            labels = [result.throttle_label(result.ref) for result in results]
+            row.append(text + max(labels))
 
             significants = []
             for index, result in enumerate(results):
@@ -305,6 +319,7 @@ class CompareSuites:
                         text = "%s: %s" % (bench.format_value(bench.mean()), text)
                 else:
                     text = "not significant"
+                text += result.throttle_label(result.changed)
                 significants.append(significant)
                 all_norm_means[index].append(result.norm_mean)
                 row.append(text)
@@ -460,6 +475,17 @@ class CompareSuites:
 
             self.compare_geometric_mean(results)
 
+    def display_throttled(self):
+        names = [results.name for results in self.all_results
+                 if any(result.throttle_label(data)
+                        for result in results
+                        for data in (result.ref, result.changed))]
+        if names:
+            print()
+            print("WARNING: the CPU was throttled in %s of %s benchmarks: %s"
+                  % (len(names), len(self.all_results), ', '.join(names)))
+            print("Their comparison is not reliable.")
+
     def compare(self):
         if len(self.tags):
             for tag in self.tags:
@@ -474,6 +500,7 @@ class CompareSuites:
         self.compare_suites(self.all_results)
 
         if not self.quiet:
+            self.display_throttled()
             self.list_ignored()
 
 
