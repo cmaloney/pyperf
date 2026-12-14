@@ -1,4 +1,6 @@
 import ctypes
+import sys
+import time
 import unittest
 from unittest import mock
 
@@ -82,26 +84,46 @@ class LinuxClockTests(unittest.TestCase):
 
 
 class MacClockTests(unittest.TestCase):
-    def test_struct_size(self):
+    def test_struct_layout(self):
+        # struct rusage_info_v6 from <sys/resource.h>
         self.assertEqual(ctypes.sizeof(_clock._RUsageInfo), 464)
-        # size of rusage_info_v4
-        self.assertEqual(_clock._RUsageInfo.flags.offset, 296)
+        self.assertEqual(_clock._RUsageInfo.user_ptime.offset, 304)
+        self.assertEqual(_clock._RUsageInfo.pcycles.offset, 328)
 
-    def test_without_performance_cores(self):
-        mhz, limit = measure(_clock.MacClock, (0, 1.0, 0, 0, 0),
-                             (300_000_000, 1.1, 0, 0, 1))
-        self.assertAlmostEqual(mhz, 3000)
+    def test_clock(self):
+        mhz, limit = measure(_clock.MacClock, (1, 0.5, 0), (350_000_001, 0.6, 1))
+        self.assertAlmostEqual(mhz, 3500)
+        # moderate pressure is not a limit
         self.assertIsNone(limit)
 
-    def test_performance_cores_only(self):
-        mhz, limit = measure(_clock.MacClock, (0, 1.0, 1, 0.5, 0),
-                             (500_000_000, 1.2, 350_000_001, 0.6, 2))
+    def test_thermal_pressure(self):
+        mhz, limit = measure(_clock.MacClock, (1, 0.5, 0), (350_000_001, 0.6, 2))
         self.assertAlmostEqual(mhz, 3500)
-        self.assertEqual(limit, "macOS thermal state: serious")
+        self.assertEqual(limit, "macOS thermal pressure: heavy")
 
     def test_only_on_efficiency_cores(self):
-        self.assertEqual(measure(_clock.MacClock, (0, 1.0, 9, 0.5, 0),
-                                 (500_000_000, 1.2, 9, 0.5, 0)), (None, None))
+        # No reading, rather than the slower E-core clock
+        self.assertEqual(measure(_clock.MacClock, (5, 0.5, 0), (5, 0.5, 0)),
+                         (None, None))
+
+    @mock.patch("platform.machine", return_value="x86_64")
+    def test_intel(self, machine):
+        with self.assertRaises(OSError):
+            _clock.MacClock()
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS only")
+    def test_real_clock(self):
+        try:
+            clock = _clock.MacClock()
+        except OSError as exc:
+            self.skipTest(str(exc))
+        clock.start()
+        deadline = time.monotonic() + 0.1
+        while time.monotonic() < deadline:
+            pass
+        mhz, limit = clock.stop()
+        if mhz is not None:
+            self.assertTrue(500 < mhz < 10_000, mhz)
 
 
 if __name__ == "__main__":

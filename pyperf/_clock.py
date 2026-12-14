@@ -198,12 +198,10 @@ class LinuxClock(Clock):
         return (_cycles_to_mhz(cycles, seconds), reason)
 
 
-# --- macOS: CPU cycles of this process / its CPU time -----------------------
+# --- macOS (Apple silicon): P-core cycles of this process / their CPU time --
 
-_RUSAGE_INFO_V4 = 4
+# struct rusage_info_v6 is the first to count performance cores separately
 _RUSAGE_INFO_V6 = 6
-# NSProcessInfoThermalState: 0 nominal and 1 fair are not throttling
-_THERMAL_STATES = {2: "serious", 3: "critical"}
 
 # The uint64_t members of struct rusage_info_v6, without their ri_ prefix
 _RUSAGE_FIELDS = """
@@ -224,7 +222,7 @@ lifetime_max_neural_footprint interval_max_neural_footprint
 
 
 class _RUsageInfo(ctypes.Structure):
-    # struct rusage_info_v6; V4 is a prefix of it, ending before ri_flags
+    # struct rusage_info_v6 from <sys/resource.h>
     _fields_ = [("ri_uuid", ctypes.c_uint8 * 16)] + [
         (name, ctypes.c_uint64) for name in _RUSAGE_FIELDS.split()
     ] + [("reserved", ctypes.c_uint64 * 9)]
@@ -234,64 +232,52 @@ class _MachTimebase(ctypes.Structure):
     _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
 
 
-def _thermal_state_reader():
-    """Return a function reading [NSProcessInfo processInfo].thermalState."""
-    ctypes.CDLL("/System/Library/Frameworks/Foundation.framework/Foundation")
-    objc = ctypes.CDLL("/usr/lib/libobjc.dylib")
-    for function in (objc.objc_getClass, objc.sel_registerName):
-        function.argtypes = [ctypes.c_char_p]
-        function.restype = ctypes.c_void_p
-    address = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
-    pointer = ctypes.c_void_p
-    get_object = ctypes.CFUNCTYPE(pointer, pointer, pointer)(address)
-    get_long = ctypes.CFUNCTYPE(ctypes.c_long, pointer, pointer)(address)
-    info = get_object(objc.objc_getClass(b"NSProcessInfo"),
-                      objc.sel_registerName(b"processInfo"))
-    selector = objc.sel_registerName(b"thermalState")
-    return lambda: get_long(info, selector)
+# OSThermalPressureLevel from <libkern/OSThermalNotification.h>, from the level
+# where macOS holds the CPU back: 0 nominal and 1 moderate are not reported.
+_THERMAL_PRESSURE = {2: "heavy", 3: "trapping", 4: "sleeping"}
 
 
 class MacClock(Clock):
-    """Child processes are not counted.  On Apple Silicon only the performance
-    cores are used, so that a move to an efficiency core does not look like
-    throttling.
+    """Apple silicon only.  Only the performance cores are counted, so that a
+    move to an efficiency core does not look like throttling.  Child processes
+    are not counted.
     """
 
     def __init__(self):
-        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-        self._rusage = libc.proc_pid_rusage
-        self._rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-        timebase = _MachTimebase()
-        libc.mach_timebase_info(ctypes.byref(timebase))
-        # CPU times are in mach absolute time units
-        self._tick = timebase.numer / timebase.denom / 1e9
-        self._thermal_state = _thermal_state_reader()
+        if platform.machine() != "arm64":
+            raise OSError("CPU clock readings need Apple silicon")
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
 
+        self._rusage = libc.proc_pid_rusage
         self._info = _RUsageInfo()
-        self._flavor = _RUSAGE_INFO_V6
-        if self._rusage(os.getpid(), self._flavor, ctypes.byref(self._info)):
-            self._flavor = _RUSAGE_INFO_V4
-        if not self._read()[0]:
+        if (self._rusage(os.getpid(), _RUSAGE_INFO_V6, ctypes.byref(self._info))
+                or not self._info.cycles):
             raise OSError("proc_pid_rusage does not count CPU cycles here")
 
+        # CPU times are in mach absolute time units
+        timebase = _MachTimebase()
+        libc.mach_timebase_info(ctypes.byref(timebase))
+        self._tick = timebase.numer / timebase.denom / 1e9
+
+        self._get_state = libc.notify_get_state
+        self._token = ctypes.c_int()
+        self._level = ctypes.c_uint64()
+        name = ctypes.c_char_p.in_dll(libc, "kOSThermalNotificationPressureLevelName")
+        if libc.notify_register_check(name.value, ctypes.byref(self._token)):
+            raise OSError("cannot read the thermal pressure level")
+
     def _read(self):
-        """(cycles, CPU seconds, P-core cycles, P-core seconds, thermal state)"""
+        """(P-core cycles, P-core CPU seconds, thermal pressure level)"""
         info = self._info
-        if self._rusage(os.getpid(), self._flavor, ctypes.byref(info)):
-            error = ctypes.get_errno()
-            raise OSError(error, "proc_pid_rusage: %s" % os.strerror(error))
-        return (info.cycles, (info.user_time + info.system_time) * self._tick,
-                info.pcycles, (info.user_ptime + info.system_ptime) * self._tick,
-                self._thermal_state())
+        self._rusage(os.getpid(), _RUSAGE_INFO_V6, ctypes.byref(info))
+        self._get_state(self._token, ctypes.byref(self._level))
+        return (info.pcycles, (info.user_ptime + info.system_ptime) * self._tick,
+                self._level.value)
 
     def _measure(self, before, after):
-        cycles, seconds, pcycles, pseconds = (
-            new - old for new, old in zip(after[:4], before[:4]))
-        # A CPU with P-cores has counted some since the process started
-        if after[2]:
-            cycles, seconds = pcycles, pseconds
-        state = _THERMAL_STATES.get(after[4])
-        reason = "macOS thermal state: %s" % state if state else None
+        cycles, seconds = (new - old for new, old in zip(after[:2], before[:2]))
+        pressure = _THERMAL_PRESSURE.get(after[2])
+        reason = "macOS thermal pressure: %s" % pressure if pressure else None
         return (_cycles_to_mhz(cycles, seconds), reason)
 
 
