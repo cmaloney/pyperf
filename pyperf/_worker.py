@@ -4,6 +4,7 @@ import sys
 import time
 
 import pyperf
+from pyperf._clock import ClockRecorder
 from pyperf._formatter import (format_number, format_value, format_values,
                                format_timedelta)
 from pyperf._hooks import instantiate_selected_hooks
@@ -66,6 +67,8 @@ class WorkerTask:
         if len(hook_managers):
             self.metadata["hooks"] = ", ".join(hook_managers.keys())
 
+        clock = ClockRecorder()
+
         index = 1
         inner_loops = self.inner_loops
         if not inner_loops:
@@ -75,6 +78,7 @@ class WorkerTask:
                 break
 
             with contextlib.ExitStack() as stack:
+                stack.enter_context(clock)
                 for hook in hook_managers.values():
                     stack.enter_context(hook)
                 raw_value = task_func(self, self.loops)
@@ -113,6 +117,8 @@ class WorkerTask:
                 nvalue += 1
 
             index += 1
+
+        clock.update_metadata(self.metadata)
 
         for hook in hook_managers.values():
             hook.teardown(self.metadata)
